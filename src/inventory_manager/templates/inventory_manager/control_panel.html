@@ -47,6 +47,7 @@
         input:focus { outline: 3px solid rgb(39 113 142 / 14%); border-color: #27718e; }
         .actions { display: flex; flex-wrap: wrap; gap: 9px; margin-top: auto; padding-top: 18px; }
         .workflow-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+        .workflow-actions.two-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .workflow-actions .button { width: 100%; padding-inline: 10px; }
         .button { display: inline-flex; min-height: 42px; align-items: center; justify-content: center; padding: 10px 16px; border: 0; border-radius: 8px; color: #fff; background: #176b78; font-weight: 750; cursor: pointer; text-decoration: none; }
         .button:hover { background: #125d69; }
@@ -126,7 +127,7 @@
     </div>
 
     <section class="hero">
-        <div><h1>Inventory Reporting</h1><p>Generate actionable replenishment reports, track stock entering the business, and confirm that accounting has recorded every delivered period.</p></div>
+        <div><h1>Inventory Reporting</h1><p>Generate replenishment reports, track stock entering the business, and review manual stock removals by day.</p></div>
         <div class="hero-stats">
             <div class="hero-stat"><span>Replenishment</span><strong>{% if automation_enabled %}Automatic{% else %}Manual{% endif %}</strong></div>
             <div class="hero-stat"><span>Accounting pending</span><strong>{% if can_view_stock_pricing %}{{ pending_accounting_count }}{% else %}Restricted{% endif %}</strong></div>
@@ -175,6 +176,23 @@
             <p>Stock-entry material and sale-price exports require membership in the Part Pricing access group plus purchase-order and sales-order view roles.</p>
             <div class="locked">Ask an InvenTree administrator to grant the existing Part Pricing permissions if you need this accounting report.</div>
         </section>{% endif %}
+
+        <section class="card workflow">
+            <div class="workflow-header"><div><div class="eyebrow">Stock usage</div><h3>Stock removed</h3></div><span class="status">Manual</span></div>
+            <p>Lists normal manual stock removals for one day or a selected date range. Sales shipments, build consumption, stock counts, and customer assignments are excluded.</p>
+            <form method="post" action="{{ control_panel_url }}" class="workflow-form pdf-generation-form" data-report-label="Stock-removed">
+                {% csrf_token %}
+                <div class="date-grid">
+                    <div><label for="removal-period-start">Start date</label><input id="removal-period-start" name="removal_period_start" type="date" value="{{ stock_removal_default_start }}" required></div>
+                    <div><label for="removal-period-end">End date</label><input id="removal-period-end" name="removal_period_end" type="date" value="{{ stock_removal_default_end }}" required></div>
+                </div>
+                <span class="help">Both dates default to today for a daily sign-out report.</span>
+                <div class="actions workflow-actions two-actions">
+                    <button class="button pdf-generation-button" name="action" value="generate-stock-removal-report" type="submit">Generate PDF</button>
+                    <button class="button secondary" name="action" value="generate-stock-removal-csv" type="submit">Generate CSV</button>
+                </div>
+            </form>
+        </section>
     </div>
 
     <details class="card settings"{% if not is_staff %} open{% endif %}>

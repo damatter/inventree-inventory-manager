@@ -4,7 +4,11 @@ import unittest
 from datetime import datetime
 from decimal import Decimal
 
-from inventory_manager.csv_exports import replenishment_csv, stock_entry_csv
+from inventory_manager.csv_exports import (
+    replenishment_csv,
+    stock_entry_csv,
+    stock_removal_csv,
+)
 
 
 def rows(content: bytes):
@@ -76,6 +80,42 @@ class CsvExportTests(unittest.TestCase):
             ],
         )
         self.assertEqual(parsed[1][5:10], ["2.50", "60.00", "4.00", "5.50", "CAD"])
+
+    def test_stock_removal_csv_has_auditable_fields(self) -> None:
+        content = stock_removal_csv(
+            {
+                "stock_removal_items": [
+                    {
+                        "event_id": 12,
+                        "removed_at": datetime(2026, 9, 24, 14, 5),
+                        "part_id": 7,
+                        "ipn": "P-007",
+                        "part_name": "Widget",
+                        "quantity": Decimal("3"),
+                        "user_name": "Matt Dick",
+                        "notes": "Shop use",
+                        "item_id": None,
+                        "serial": "",
+                        "batch": "",
+                        "location": "",
+                    }
+                ]
+            }
+        )
+
+        parsed = rows(content)
+        self.assertEqual(
+            parsed[0][0:6],
+            [
+                "Event ID",
+                "Removed At",
+                "Part ID",
+                "IPN",
+                "Part",
+                "Quantity Removed",
+            ],
+        )
+        self.assertEqual(parsed[1][3:8], ["P-007", "Widget", "3", "Matt Dick", "Shop use"])
 
 
 if __name__ == "__main__":

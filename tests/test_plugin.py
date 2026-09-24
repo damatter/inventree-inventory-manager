@@ -68,7 +68,7 @@ class PluginTests(unittest.TestCase):
         self.assertEqual(plugin_class.AUTHOR, "Matt Dick")
         self.assertEqual(plugin_class.MIN_VERSION, "1.3.2")
         self.assertEqual(plugin_class.MAX_VERSION, "1.3.99")
-        self.assertEqual(plugin_class.VERSION, "0.7.3")
+        self.assertEqual(plugin_class.VERSION, "0.8.0")
         from inventory_manager import __version__
 
         self.assertEqual(__version__, plugin_class.VERSION)
@@ -190,6 +190,20 @@ class PluginTests(unittest.TestCase):
         ):
             plugin.add_report_context(report, object(), request, {})
 
+    def test_stock_removal_report_reuses_prepared_context(self) -> None:
+        module = import_plugin_module()
+        plugin = module.InventoryManagerPlugin()
+        report = SimpleNamespace(name="Daily Stock Removal Report", description="")
+        prepared = {"stock_removal_items": [{"event_id": 9}]}
+        request = SimpleNamespace(inventory_manager_stock_removal_context=prepared)
+        context = {}
+
+        with patch.object(module, "build_stock_removal_context") as build:
+            plugin.add_report_context(report, object(), request, context)
+
+        build.assert_not_called()
+        self.assertEqual(context, prepared)
+
     def test_control_panel_url_is_root_relative(self) -> None:
         module = import_plugin_module()
         plugin = module.InventoryManagerPlugin()
@@ -212,7 +226,7 @@ class PluginTests(unittest.TestCase):
         self.assertEqual(action["title"], "Reporting")
         self.assertEqual(
             action["source"],
-            "/plugin/inventory-manager/reporting.js:openReporting?v=0.7.3",
+            "/plugin/inventory-manager/reporting.js:openReporting?v=0.8.0",
         )
         self.assertEqual(dashboard["title"], "Reporting")
         self.assertEqual(
@@ -229,7 +243,7 @@ class PluginTests(unittest.TestCase):
         )
         self.assertEqual(
             dashboard["source"],
-            "/plugin/inventory-manager/reporting.js:renderReportingShortcut?v=0.7.3",
+            "/plugin/inventory-manager/reporting.js:renderReportingShortcut?v=0.8.0",
         )
 
     def test_mobile_dashboard_returns_versioned_summary(self) -> None:

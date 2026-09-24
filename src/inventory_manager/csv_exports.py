@@ -1,4 +1,4 @@
-"""CSV exports for both Inventory Manager report types."""
+"""CSV exports for Inventory Manager reports."""
 
 from __future__ import annotations
 
@@ -94,6 +94,45 @@ def stock_entry_csv(context: Mapping[str, Any]) -> bytes:
                 row.get("currency"),
                 row.get("location"),
                 row.get("notes"),
+            )
+            for row in items
+        ),
+    )
+
+
+def stock_removal_csv(context: Mapping[str, Any]) -> bytes:
+    """Serialize manual stock removals in an explicit date window."""
+
+    items = context.get("stock_removal_items", [])
+    return _csv_bytes(
+        [
+            "Event ID",
+            "Removed At",
+            "Part ID",
+            "IPN",
+            "Part",
+            "Quantity Removed",
+            "Removed By",
+            "Notes",
+            "Stock Item ID",
+            "Serial",
+            "Batch",
+            "Current Location",
+        ],
+        (
+            (
+                row.get("event_id"),
+                row.get("removed_at"),
+                row.get("part_id"),
+                row.get("ipn"),
+                row.get("part_name"),
+                row.get("quantity"),
+                row.get("user_name"),
+                row.get("notes"),
+                row.get("item_id"),
+                row.get("serial"),
+                row.get("batch"),
+                row.get("location"),
             )
             for row in items
         ),

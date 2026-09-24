@@ -266,5 +266,30 @@ class AutomationTests(unittest.TestCase):
         self.assertIs(request.inventory_manager_stock_entry_context, prepared)
         template.print.assert_called_once_with([anchor], request=request)
 
+    def test_stock_removal_report_reuses_prepared_context(self) -> None:
+        output = SimpleNamespace(plugin=None, save=Mock())
+        anchor = SimpleNamespace(pk=6)
+        template = SimpleNamespace(print=Mock(return_value=output))
+        request = SimpleNamespace(user=None)
+        prepared = {"stock_removal_items": [{"event_id": 9}]}
+
+        with (
+            patch.object(
+                automation, "find_stock_removal_template", return_value=template
+            ),
+            patch.object(automation, "report_anchor", return_value=anchor),
+        ):
+            result = automation.generate_stock_removal_report(
+                "2026-09-24",
+                "2026-09-24",
+                request=request,
+                context=prepared,
+            )
+
+        self.assertIs(result, output)
+        self.assertIs(request.inventory_manager_stock_removal_context, prepared)
+        self.assertIs(output.inventory_manager_stock_removal_context, prepared)
+        template.print.assert_called_once_with([anchor], request=request)
+
 if __name__ == "__main__":
     unittest.main()

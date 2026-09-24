@@ -12,6 +12,8 @@ REPORT_NAME = "inventory replenishment report"
 REPORT_DESCRIPTION_MARKER = "[inventory-manager:replenishment]"
 STOCK_ENTRY_REPORT_NAME = "monthly stock entry report"
 STOCK_ENTRY_DESCRIPTION_MARKER = "[inventory-manager:stock-entries]"
+STOCK_REMOVAL_REPORT_NAME = "daily stock removal report"
+STOCK_REMOVAL_DESCRIPTION_MARKER = "[inventory-manager:stock-removals]"
 
 
 def compact_stock_location(location: object | None) -> str:
@@ -47,6 +49,17 @@ def is_stock_entry_report_template(report_instance: object) -> bool:
     name = str(getattr(report_instance, "name", "")).strip().casefold()
     description = str(getattr(report_instance, "description", "")).casefold()
     return name == STOCK_ENTRY_REPORT_NAME or STOCK_ENTRY_DESCRIPTION_MARKER in description
+
+
+def is_stock_removal_report_template(report_instance: object) -> bool:
+    """Return whether a template opts into manual stock-removal context."""
+
+    name = str(getattr(report_instance, "name", "")).strip().casefold()
+    description = str(getattr(report_instance, "description", "")).casefold()
+    return (
+        name == STOCK_REMOVAL_REPORT_NAME
+        or STOCK_REMOVAL_DESCRIPTION_MARKER in description
+    )
 
 
 def snapshots_from_inventree() -> list[PartStock]:

@@ -13,6 +13,7 @@ from inventory_manager.views import (
     _report_job_payload,
     _report_status_payload,
     _require_stock_entry_access,
+    _stock_removal_window,
     _stock_report_window,
     _validate_settings,
     control_panel,
@@ -249,6 +250,16 @@ class StockReportWindowTests(unittest.TestCase):
         self.assertIsNone(end)
         self.assertIn("must not be after", error)
 
+    def test_stock_removal_window_uses_its_own_fields(self) -> None:
+        start, end, error = _stock_removal_window(
+            {
+                "removal_period_start": "2026-09-24",
+                "removal_period_end": "2026-09-24",
+            }
+        )
+
+        self.assertEqual((str(start), str(end), error), ("2026-09-24", "2026-09-24", ""))
+
 
 class ControlPanelGenerationTests(unittest.TestCase):
     def test_render_context_uses_root_relative_control_panel_url(self) -> None:
@@ -308,7 +319,7 @@ class ControlPanelGenerationTests(unittest.TestCase):
         )
         plugin = SimpleNamespace(
             TITLE="Inventory Manager",
-            VERSION="0.7.3",
+            VERSION="0.8.0",
             control_panel_url="/plugin/inventory-manager/",
             _setting=lambda key, fallback: fallback,
             automation_enabled=lambda: False,
@@ -427,6 +438,44 @@ class ControlPanelGenerationTests(unittest.TestCase):
         )
         controls.redirects.assert_called_once_with(
             "/plugin/inventory-manager/report/72/"
+        )
+
+    def test_stock_removal_post_generates_and_redirects(self) -> None:
+        output = SimpleNamespace(pk=73, complete=True, output=SimpleNamespace(url="report.pdf"))
+        modules, controls = django_view_modules()
+        request = SimpleNamespace(
+            method="POST",
+            GET={},
+            POST={
+                "action": "generate-stock-removal-report",
+                "removal_period_start": "2026-09-24",
+                "removal_period_end": "2026-09-24",
+            },
+            headers={"Accept": "text/html"},
+            user=SimpleNamespace(is_staff=False),
+        )
+        plugin = SimpleNamespace(control_panel_url="/plugin/inventory-manager/")
+
+        with (
+            patch.dict(sys.modules, modules),
+            patch(
+                "inventory_manager.views.user_can_view_stock_entry_pricing",
+                return_value=False,
+            ),
+            patch(
+                "inventory_manager.views.generate_stock_removal_report",
+                return_value=output,
+            ) as generate_report,
+        ):
+            response = control_panel(request, plugin)
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.url, "/plugin/inventory-manager/report/73/")
+        start, end = generate_report.call_args.args
+        self.assertEqual((str(start), str(end)), ("2026-09-24", "2026-09-24"))
+        self.assertIs(generate_report.call_args.kwargs["request"], request)
+        controls.redirects.assert_called_once_with(
+            "/plugin/inventory-manager/report/73/"
         )
 
 
@@ -794,7 +843,7 @@ class ReportStatusRouteTests(unittest.TestCase):
 
 
 class ReportGenerationTemplateTests(unittest.TestCase):
-    def test_both_pdf_actions_use_normal_same_tab_post_with_loading_overlay(self) -> None:
+    def test_pdf_actions_use_normal_same_tab_post_with_loading_overlay(self) -> None:
         template = (
             Path(__file__).parents[1]
             / "src"
@@ -806,9 +855,10 @@ class ReportGenerationTemplateTests(unittest.TestCase):
 
         self.assertIn('value="generate-report" type="submit">Generate PDF', template)
         self.assertIn('value="generate-stock-entry-report" type="submit">Generate PDF', template)
-        self.assertEqual(template.count('class="button pdf-generation-button"'), 2)
-        self.assertEqual(template.count('class="workflow-form pdf-generation-form"'), 2)
-        self.assertEqual(template.count('action="{{ control_panel_url }}"'), 4)
+        self.assertIn('value="generate-stock-removal-report" type="submit">Generate PDF', template)
+        self.assertEqual(template.count('class="button pdf-generation-button"'), 3)
+        self.assertEqual(template.count('class="workflow-form pdf-generation-form"'), 3)
+        self.assertEqual(template.count('action="{{ control_panel_url }}"'), 5)
         self.assertNotIn('formtarget="_blank"', template)
         self.assertNotIn("window.open", template)
         self.assertNotIn("event.preventDefault()", template)

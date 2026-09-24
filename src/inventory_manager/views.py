@@ -10,9 +10,10 @@ from .automation import (
     PLUGIN_SLUG,
     ReportSetupError,
     generate_stock_entry_report,
+    generate_stock_removal_report,
     queue_replenishment_report,
 )
-from .csv_exports import replenishment_csv, stock_entry_csv
+from .csv_exports import replenishment_csv, stock_entry_csv, stock_removal_csv
 from .emailing import (
     DEFAULT_EMAIL_SUBJECT,
     ReportEmailError,
@@ -26,6 +27,7 @@ from .stock_entries import (
     build_stock_entry_context,
     user_can_view_stock_entry_pricing,
 )
+from .stock_removals import build_stock_removal_context
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +139,21 @@ def _stock_report_window(post_data) -> tuple[date | None, date | None, str]:
         return None, None, "The start date must not be after the end date."
     if end - start > timedelta(days=366):
         return None, None, "Choose a reporting window of one year or less."
+    return start, end, ""
+
+
+def _stock_removal_window(post_data) -> tuple[date | None, date | None, str]:
+    """Validate an inclusive manual stock-removal report date window."""
+
+    try:
+        start = date.fromisoformat(str(post_data.get("removal_period_start", "")))
+        end = date.fromisoformat(str(post_data.get("removal_period_end", "")))
+    except ValueError:
+        return None, None, "Enter a valid stock-removal start and end date."
+    if start > end:
+        return None, None, "The stock-removal start date must not be after the end date."
+    if end - start > timedelta(days=366):
+        return None, None, "Choose a stock-removal window of one year or less."
     return start, end, ""
 
 
@@ -478,6 +495,59 @@ def control_panel(request, plugin):
                         f"stock-entries-{start.isoformat()}-to-{end.isoformat()}.csv",
                     )
 
+            elif action == "generate-stock-removal-report":
+                start, end, error = _stock_removal_window(request.POST)
+                if error:
+                    if _accepts_json(request):
+                        return _json_generation_error(error)
+                    messages.error(request, error)
+                else:
+                    try:
+                        output = generate_stock_removal_report(
+                            start, end, request=request
+                        )
+                    except PermissionDenied as report_error:
+                        if _accepts_json(request):
+                            return _json_generation_error(
+                                str(report_error), status=403
+                            )
+                        raise
+                    except (ReportSetupError, ValidationError) as report_error:
+                        if _accepts_json(request):
+                            return _json_generation_error(str(report_error))
+                        messages.error(request, str(report_error))
+                    except Exception as report_error:
+                        logger.exception("Stock-removal report generation failed")
+                        detail = (
+                            f"Stock-removal report generation failed: {report_error}"
+                        )
+                        if _accepts_json(request):
+                            return _json_generation_error(detail, status=500)
+                        messages.error(request, detail)
+                    else:
+                        payload = _report_job_payload(
+                            output, plugin.control_panel_url
+                        )
+                        if _accepts_json(request):
+                            from django.http import JsonResponse
+
+                            return JsonResponse(payload)
+                        return redirect(payload["status_url"])
+
+            elif action == "generate-stock-removal-csv":
+                start, end, error = _stock_removal_window(request.POST)
+                if error:
+                    messages.error(request, error)
+                else:
+                    context = build_stock_removal_context(start, end)
+                    return _csv_response(
+                        stock_removal_csv(context),
+                        (
+                            f"stock-removals-{start.isoformat()}-to-"
+                            f"{end.isoformat()}.csv"
+                        ),
+                    )
+
             elif action == "acknowledge-stock-report":
                 _require_stock_entry_access(request.user)
                 from django.shortcuts import get_object_or_404
@@ -574,6 +644,7 @@ def control_panel(request, plugin):
             stock_report_runs = []
             pending_accounting_count = None
         default_start, default_end = previous_month_window(timezone.localdate())
+        removal_default_date = timezone.localdate().isoformat()
 
         try:
             replenishment_days_until_next_email = (
@@ -626,6 +697,8 @@ def control_panel(request, plugin):
             "pending_accounting_count": pending_accounting_count,
             "stock_report_default_start": default_start.isoformat(),
             "stock_report_default_end": default_end.isoformat(),
+            "stock_removal_default_start": removal_default_date,
+            "stock_removal_default_end": removal_default_date,
         }
         return render(request, "inventory_manager/control_panel.html", context)
 

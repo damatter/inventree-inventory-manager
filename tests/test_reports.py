@@ -8,6 +8,7 @@ from inventory_manager.reports import (
     compact_stock_location,
     is_replenishment_report_template,
     is_stock_entry_report_template,
+    is_stock_removal_report_template,
 )
 
 
@@ -56,6 +57,15 @@ class ReportAdapterTests(unittest.TestCase):
 
         self.assertTrue(is_stock_entry_report_template(report))
         self.assertFalse(is_replenishment_report_template(report))
+
+    def test_stock_removal_marker_opts_into_its_context(self) -> None:
+        report = SimpleNamespace(
+            name="Daily removals",
+            description="[inventory-manager:stock-removals]",
+        )
+
+        self.assertTrue(is_stock_removal_report_template(report))
+        self.assertFalse(is_stock_entry_report_template(report))
 
     def test_context_can_be_built_without_django(self) -> None:
         snapshots = [

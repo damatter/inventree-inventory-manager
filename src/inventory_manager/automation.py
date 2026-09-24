@@ -10,6 +10,8 @@ from .reports import (
     REPORT_NAME,
     STOCK_ENTRY_DESCRIPTION_MARKER,
     STOCK_ENTRY_REPORT_NAME,
+    STOCK_REMOVAL_DESCRIPTION_MARKER,
+    STOCK_REMOVAL_REPORT_NAME,
 )
 
 PLUGIN_SLUG = "inventory-manager"
@@ -81,6 +83,22 @@ def find_stock_entry_template():
         ).first()
     if template is None:
         raise ReportSetupError("No enabled Monthly Stock Entry Report template was found.")
+    return template
+
+
+def find_stock_removal_template():
+    """Return the enabled manual stock-removal report template."""
+
+    from report.models import ReportTemplate
+
+    templates = ReportTemplate.objects.filter(enabled=True)
+    template = templates.filter(name__iexact=STOCK_REMOVAL_REPORT_NAME).first()
+    if template is None:
+        template = templates.filter(
+            description__icontains=STOCK_REMOVAL_DESCRIPTION_MARKER
+        ).first()
+    if template is None:
+        raise ReportSetupError("No enabled Daily Stock Removal Report template was found.")
     return template
 
 
@@ -184,4 +202,27 @@ def generate_stock_entry_report(start, end, request=None, context=None):
     if output is None:
         raise ReportSetupError("The stock-entry report did not produce an output.")
     output.inventory_manager_stock_entry_context = context
+    return _tag_output(output)
+
+
+def generate_stock_removal_report(start, end, request=None, context=None):
+    """Synchronously generate a manual-removal PDF for a date window."""
+
+    template = find_stock_removal_template()
+    anchor = report_anchor(template)
+    _check_report_permission(getattr(request, "user", None), template)
+
+    report_request = request or _background_report_request()
+    report_request.inventory_manager_removal_period_start = start
+    report_request.inventory_manager_removal_period_end = end
+    if context is None:
+        from .stock_removals import build_stock_removal_context
+
+        context = build_stock_removal_context(start, end)
+    report_request.inventory_manager_stock_removal_context = context
+
+    output = template.print([anchor], request=report_request)
+    if output is None:
+        raise ReportSetupError("The stock-removal report did not produce an output.")
+    output.inventory_manager_stock_removal_context = context
     return _tag_output(output)

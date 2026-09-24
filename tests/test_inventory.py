@@ -1,5 +1,5 @@
-from decimal import Decimal
 import unittest
+from decimal import Decimal
 
 from inventory_manager.inventory import (
     InventoryPolicy,

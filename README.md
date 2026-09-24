@@ -12,6 +12,7 @@ template. It provides:
 - optional scheduled PDF and CSV delivery to multiple email recipients through
   InvenTree's background worker;
 - manual date-window and repeating-interval stock-entry reports;
+- daily or date-range PDF / CSV reports for normal manual stock removals;
 - a durable accounting register with report delivery and acknowledgement records; and
 - an authenticated native dashboard for compatible versions of the InvenTree
   mobile app, without passing the user's API token to a browser.
@@ -34,18 +35,31 @@ against a parent template's variants is not counted twice.
 Use this pinned source URL in the plugin installer:
 
 ```text
-git+https://github.com/damatter/inventree-inventory-manager.git@0.7.3
+git+https://github.com/damatter/inventree-inventory-manager.git@0.8.0
 ```
 
 The equivalent `plugins.txt` entry is:
 
 ```text
-inventree-inventory-manager @ git+https://github.com/damatter/inventree-inventory-manager.git@0.7.3
+inventree-inventory-manager @ git+https://github.com/damatter/inventree-inventory-manager.git@0.8.0
 ```
 
 Leave the separate version field blank because the Git tag pins the release.
-After installation, run the normal `invoke update` workflow and restart the
-InvenTree server and worker containers. No force recreation is required.
+For either a fresh installation or an upgrade from an earlier version:
+
+1. Back up the InvenTree database and media using the deployment's normal
+   backup procedure.
+2. Replace the existing Inventory Manager package line with the pinned `0.8.0`
+   line above, or enter that source URL in the plugin installer.
+3. Run the normal `invoke update` workflow so the package and plugin migrations
+   are applied.
+4. Restart both the InvenTree server and worker containers.
+5. In Admin Center > Plugins, confirm that **Inventory Manager 0.8.0** is enabled.
+
+No force recreation is required. The `0.8.0` tag must exist in the GitHub
+repository before the pinned remote URL can be installed. For local testing
+before publication, build the wheel with `python -m build` and install that
+wheel into the same Python environment as InvenTree, then run steps 3–5.
 
 ## Development
 
@@ -63,7 +77,7 @@ python -m pip install --editable .
 ```
 
 The package exposes `InventoryManagerPlugin` through the required
-`inventree_plugins` entry-point group. Version 0.7.3 targets InvenTree 1.3.x;
+`inventree_plugins` entry-point group. Version 0.8.0 targets InvenTree 1.3.x;
 the stock-history contract should be reviewed before enabling it on a future
 InvenTree 1.4 release.
 
@@ -93,11 +107,33 @@ Create a second report template targeting the **Part** model for stock inflows:
 The stock-entry report uses InvenTree's dated stock-history records for manual
 stock-item creation, manual additions, purchase-order receipts, and completed
 build output. It deliberately excludes returns and stock counts. Install **Part
-Pricing 0.6.1 or newer** before Inventory Manager 0.7.3. Material value is the
+Pricing 0.6.1 or newer** before Inventory Manager 0.8.0. Material value is the
 active material cost per unit multiplied by the quantity entered; lowest and
 highest sale prices come from the actual active customer price breaks. The
 companion plugin converts all figures to InvenTree's default currency. Missing
 pricing or exchange rates leave explicit blanks instead of failing the report.
+
+Create a third report template targeting the **Part** model for stock removals:
+
+1. Name it exactly **Daily Stock Removal Report**, or add
+   `[inventory-manager:stock-removals]` to its description.
+2. Upload
+   `src/inventory_manager/templates/inventory_manager/stock_removal_report.html`.
+3. Leave **Merge** disabled and ensure the template is enabled.
+
+When upgrading, edit or replace an existing template with the packaged `0.8.0`
+file so its columns and context names match the plugin. InvenTree stores report
+templates separately from the Python package, so upgrading the plugin does not
+overwrite a template that you have customized.
+
+The removal report reads InvenTree's immutable `StockItemTracking` history and
+includes only **Stock manually removed** events. A removal performed from a Part
+page still adjusts one or more stock items, so it appears in this report. Sales
+shipments, build consumption, stock counts, and customer assignments are not
+included. The report keeps the part, timestamp, removed quantity, user, and
+notes when InvenTree deletes a depleted stock item. Serial, batch, and location
+can only be displayed while that stock item still exists; displayed locations
+are current locations, not guaranteed historical locations.
 
 ## Inventory Manager screen
 
@@ -106,7 +142,8 @@ Enable InvenTree's **Plugin URL Integration**, **Plugin UI Integration**, and
 Manager** item will appear in the main navigation. The same page is available
 directly at `/plugin/inventory-manager/`.
 
-Both report workflows are available to authenticated users. Administrators can
+All three report workflows are available to authenticated users with permission
+to view the Part model used as the report anchor. Administrators can
 also change the replenishment policy and delivery interval, plus the independent
 stock-entry recipients, subject, enabled state, and delivery interval.
 Automatic reports are retained in the Recent Reports list on the same screen.
@@ -141,6 +178,32 @@ An indeterminate loading screen is shown without intercepting the form request;
 the status page checks queued work server-side, downloads the completed PDF
 without opening a new tab, and then returns to Reporting automatically. CSV
 generation remains unchanged.
+
+Version 0.8.0 adds the **Stock removed** PDF / CSV workflow without changing the
+existing PDF generation paths. It defaults both date fields to the current
+InvenTree-local date and filters exclusively on manual stock-removal history.
+
+## Generate a daily stock-removal report
+
+1. Open **Reporting** from InvenTree search/dashboard, or browse directly to
+   `/plugin/inventory-manager/`.
+2. Find the **Stock removed** card. Both date fields default to today.
+3. Leave the dates unchanged for today's sign-out report, or choose an inclusive
+   start and end date for historical reporting. The maximum range is one year.
+4. Select **Generate PDF** for the editable formal report, or **Generate CSV**
+   for spreadsheet/accounting work. The PDF downloads automatically when it is
+   ready.
+
+Dates use the timezone configured for InvenTree. If a removal near midnight
+appears on the adjacent day, verify the InvenTree server timezone before changing
+the report.
+
+If the report is empty, confirm that the stock action appears in the item's
+tracking history as **Stock manually removed**, that the selected dates include
+the event in InvenTree's timezone, and that the removal was not a build
+consumption or sales shipment. If PDF generation says the template is missing,
+create or enable the **Daily Stock Removal Report** Part template described
+above and upload the packaged HTML file again.
 
 ## Automatic email reporting
 
