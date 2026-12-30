@@ -1,6 +1,6 @@
 """InvenTree plugin entry point."""
 
-from datetime import timedelta
+from datetime import date, timedelta
 
 from plugin import InvenTreePlugin
 from plugin.mixins import (
@@ -12,6 +12,7 @@ from plugin.mixins import (
     UserInterfaceMixin,
 )
 
+from .automation import STOCK_ENTRY, STOCK_REMOVAL, take_prepared_context
 from .csv_exports import replenishment_csv, stock_entry_csv
 from .emailing import (
     DEFAULT_EMAIL_SUBJECT,
@@ -24,12 +25,15 @@ from .reports import (
     build_report_context,
     is_replenishment_report_template,
     is_stock_entry_report_template,
+    is_stock_removal_report_template,
 )
 from .stock_entries import (
     build_stock_entry_context,
     previous_month_window,
     scheduled_stock_entry_window,
+    user_can_view_stock_entry_pricing,
 )
+from .stock_removals import build_stock_removal_context
 
 
 class InventoryManagerPlugin(
@@ -48,10 +52,10 @@ class InventoryManagerPlugin(
     SLUG = "inventory-manager"
     TITLE = "Inventory Manager"
     DESCRIPTION = "Stock-level reporting and replenishment planning"
-    VERSION = "0.6.1"
+    VERSION = "0.9.0"
     AUTHOR = "Matt Dick"
     MIN_VERSION = "1.3.2"
-    MAX_VERSION = "1.3.99"
+    MAX_VERSION = "1.8.99"
     LICENSE = "MIT"
 
     MOBILE_APP_FEATURES = (
@@ -133,6 +137,29 @@ class InventoryManagerPlugin(
             "validator": int,
             "units": "days",
         },
+        "REPLENISHMENT_NEXT_DATE": {
+            "name": "Next replenishment report",
+            "description": "Date of the next automatic report (kept by the plugin)",
+            "default": "",
+            "validator": str,
+            "hidden": True,
+        },
+        "STOCK_ENTRY_NEXT_DATE": {
+            "name": "Next stock-entry report",
+            "description": "Date of the next automatic report (kept by the plugin)",
+            "default": "",
+            "validator": str,
+            "hidden": True,
+        },
+    }
+
+    # Task name -> (method run by the worker, setting holding the next due date)
+    AUTOMATIC_REPORTS = {
+        "replenishment_report": ("run_scheduled_report", "REPLENISHMENT_NEXT_DATE"),
+        "monthly_stock_entry_report": (
+            "run_scheduled_stock_entry_report",
+            "STOCK_ENTRY_NEXT_DATE",
+        ),
     }
 
     @property
@@ -216,61 +243,96 @@ class InventoryManagerPlugin(
             value = 30
         return min(max(value, 1), 365)
 
-    def get_scheduled_tasks(self) -> dict[str, dict[str, object]]:
-        """Dynamically register one repeating report task when enabled."""
+    def _report_schedule(self, task_key: str) -> tuple[bool, int]:
+        """Return whether one automatic report is on, and its interval in days."""
 
-        tasks = {}
-        if self.automation_enabled() and self.email_recipient():
-            tasks["replenishment_report"] = {
-                "func": "run_scheduled_report",
-                "schedule": "I",
-                "minutes": self.automation_interval_days() * 24 * 60,
-                "repeats": -1,
-            }
-        if self.monthly_stock_report_enabled() and self.stock_entry_email_recipient():
-            tasks["monthly_stock_entry_report"] = {
-                "func": "run_scheduled_stock_entry_report",
-                "schedule": "I",
-                "minutes": self.stock_entry_automation_interval_days() * 24 * 60,
-                "repeats": -1,
-            }
-        return tasks
+        if task_key == "replenishment_report":
+            return (
+                self.automation_enabled() and bool(self.email_recipient()),
+                self.automation_interval_days(),
+            )
+        return (
+            self.monthly_stock_report_enabled()
+            and bool(self.stock_entry_email_recipient()),
+            self.stock_entry_automation_interval_days(),
+        )
+
+    def get_scheduled_tasks(self) -> dict[str, dict[str, object]]:
+        """Register one daily check for each automatic report that is on.
+
+        The interval itself can't be the schedule. InvenTree stores it in minutes in
+        a small integer column, which overflows from 23 days and then stops the
+        whole plugin from loading.
+        """
+
+        return {
+            task_key: {"func": function, "schedule": "D", "repeats": -1}
+            for task_key, (function, _setting) in self.AUTOMATIC_REPORTS.items()
+            if self._report_schedule(task_key)[0]
+        }
+
+    def next_report_date(self, task_key: str) -> date | None:
+        """Return the recorded due date of an automatic report, if there is one."""
+
+        value = self._setting(self.AUTOMATIC_REPORTS[task_key][1], "")
+        try:
+            return date.fromisoformat(str(value).strip())
+        except ValueError:
+            return None
+
+    def _set_next_report_date(self, task_key: str, value: date | None) -> None:
+        self.set_setting(
+            self.AUTOMATIC_REPORTS[task_key][1], value.isoformat() if value else ""
+        )
+
+    def report_is_due(self, task_key: str) -> bool:
+        """Return whether the daily check should deliver this report today.
+
+        With no recorded date the first check delivers. That is also what happens
+        after upgrading, because the task keeps the run time it already had.
+        """
+
+        from django.utils import timezone
+
+        due = self.next_report_date(task_key)
+        return due is None or due <= timezone.localdate()
+
+    def _schedule_following_report(self, task_key: str) -> None:
+        """Record the next due date. Only called after a successful delivery."""
+
+        from django.utils import timezone
+
+        _enabled, days = self._report_schedule(task_key)
+        self._set_next_report_date(
+            task_key, timezone.localdate() + timedelta(days=days)
+        )
 
     def refresh_automation_schedule(self) -> None:
         """Apply an automation setting change without requiring a plugin reload."""
 
-        replenishment_name = self.get_task_name("replenishment_report")
-        monthly_name = self.get_task_name("monthly_stock_entry_report")
-
+        from django.utils import timezone
         from django_q.models import Schedule
 
         if self.get_scheduled_tasks():
-            from datetime import timedelta
-
-            from django.utils import timezone
-
             self.register_tasks()
-            if self.automation_enabled() and self.email_recipient():
-                Schedule.objects.filter(name=replenishment_name).update(
-                    next_run=timezone.now()
-                    + timedelta(days=self.automation_interval_days())
-                )
-            if (
-                self.monthly_stock_report_enabled()
-                and self.stock_entry_email_recipient()
-            ):
-                Schedule.objects.filter(name=monthly_name).update(
-                    next_run=timezone.now()
-                    + timedelta(days=self.stock_entry_automation_interval_days())
-                )
 
-        if not self.automation_enabled() or not self.email_recipient():
-            Schedule.objects.filter(name=replenishment_name).delete()
-        if (
-            not self.monthly_stock_report_enabled()
-            or not self.stock_entry_email_recipient()
-        ):
-            Schedule.objects.filter(name=monthly_name).delete()
+        today = timezone.localdate()
+        for task_key in self.AUTOMATIC_REPORTS:
+            schedule = Schedule.objects.filter(name=self.get_task_name(task_key))
+            enabled, days = self._report_schedule(task_key)
+            if not enabled:
+                schedule.delete()
+                self._set_next_report_date(task_key, None)
+                continue
+
+            # Saving an unrelated setting must not push the next report back.
+            latest = today + timedelta(days=days)
+            current = self.next_report_date(task_key)
+            if current is None or current > latest:
+                self._set_next_report_date(task_key, latest)
+            schedule.filter(next_run__lte=timezone.now()).update(
+                next_run=timezone.now() + timedelta(days=1)
+            )
 
     def send_configured_report_email(self):
         """Generate and email a report using the saved delivery settings."""
@@ -285,8 +347,10 @@ class InventoryManagerPlugin(
     def run_scheduled_report(self) -> None:
         """Generate and email the configured automatic replenishment report."""
 
-        if self.automation_enabled() and self.email_recipient():
+        task_key = "replenishment_report"
+        if self._report_schedule(task_key)[0] and self.report_is_due(task_key):
             self.send_configured_report_email()
+            self._schedule_following_report(task_key)
 
     def send_stock_entry_test_email(self):
         """Send the latest interval without adding it to the accounting register."""
@@ -302,7 +366,7 @@ class InventoryManagerPlugin(
             timezone.localdate(), self.stock_entry_automation_interval_days()
         )
         context = build_stock_entry_context(start, end)
-        output = generate_stock_entry_report(start, end)
+        output = generate_stock_entry_report(start, end, context=context)
         send_stock_entry_report_email(
             output,
             recipient,
@@ -320,6 +384,10 @@ class InventoryManagerPlugin(
         if (not force and not self.monthly_stock_report_enabled()) or not recipient:
             return None
 
+        task_key = "monthly_stock_entry_report"
+        if not force and not self.report_is_due(task_key):
+            return None
+
         from django.utils import timezone
 
         from .automation import generate_stock_entry_report
@@ -329,20 +397,35 @@ class InventoryManagerPlugin(
         start, end = scheduled_stock_entry_window(
             today, self.stock_entry_automation_interval_days()
         )
+        scheduled = StockEntryReportRun.objects.filter(
+            kind__in=[
+                StockEntryReportRun.Kind.SCHEDULED,
+                StockEntryReportRun.Kind.MONTHLY,
+            ]
+        )
+        # Only a report that was really sent moves the period on.
         latest = (
-            StockEntryReportRun.objects.filter(
-                kind=StockEntryReportRun.Kind.SCHEDULED
+            scheduled.filter(
+                status__in=[
+                    StockEntryReportRun.Status.EMAILED,
+                    StockEntryReportRun.Status.ACKNOWLEDGED,
+                ]
             )
-            .exclude(status=StockEntryReportRun.Status.FAILED)
             .order_by("-period_end")
             .first()
         )
         if latest and latest.period_end >= end:
+            self._schedule_following_report(task_key)
             return latest
         if latest and latest.period_end < end:
             candidate_start = latest.period_end + timedelta(days=1)
             if candidate_start <= end:
                 start = candidate_start
+        elif latest is None:
+            # Nothing was ever delivered: keep covering the first failed attempt.
+            first = scheduled.order_by("period_start").first()
+            if first and first.period_start < start:
+                start = first.period_start
 
         period_key = f"{start.isoformat()}:{end.isoformat()}"
         run, _ = StockEntryReportRun.objects.get_or_create(
@@ -358,10 +441,12 @@ class InventoryManagerPlugin(
             StockEntryReportRun.Status.EMAILED,
             StockEntryReportRun.Status.ACKNOWLEDGED,
         }:
+            self._schedule_following_report(task_key)
             return run
 
         try:
-            output = generate_stock_entry_report(start, end)
+            stock_context = build_stock_entry_context(start, end)
+            output = generate_stock_entry_report(start, end, context=stock_context)
             run.output_id = output.pk
             run.status = StockEntryReportRun.Status.GENERATED
             run.error = ""
@@ -372,7 +457,7 @@ class InventoryManagerPlugin(
                 start,
                 end,
                 self.stock_entry_email_subject(),
-                stock_entry_csv(build_stock_entry_context(start, end)),
+                stock_entry_csv(stock_context),
             )
             run.status = StockEntryReportRun.Status.EMAILED
             run.sent_at = timezone.now()
@@ -383,6 +468,7 @@ class InventoryManagerPlugin(
             run.save(update_fields=["status", "error"])
             raise
 
+        self._schedule_following_report(task_key)
         return run
 
     def run_monthly_stock_entry_report(self, force: bool = False):
@@ -391,7 +477,7 @@ class InventoryManagerPlugin(
         return self.run_scheduled_stock_entry_report(force=force)
 
     def days_until_next_email(self, task_key: str) -> int | None:
-        """Return the rounded-up number of days until a registered task runs."""
+        """Return the number of days until an automatic report is due."""
 
         import math
 
@@ -401,6 +487,10 @@ class InventoryManagerPlugin(
         schedule = Schedule.objects.filter(name=self.get_task_name(task_key)).first()
         if schedule is None or schedule.next_run is None:
             return None
+
+        due = self.next_report_date(task_key)
+        if due is not None:
+            return max(0, (due - timezone.localdate()).days)
         seconds = (schedule.next_run - timezone.now()).total_seconds()
         return max(0, math.ceil(seconds / 86400))
 
@@ -466,9 +556,11 @@ class InventoryManagerPlugin(
     def mobile_dashboard_view(self, request):
         """Return a native, token-authenticated replenishment summary."""
 
-        del request
-
         from rest_framework.response import Response
+
+        from .views import _require_part_access
+
+        _require_part_access(request.user)
 
         context = build_report_context(policy=self.get_inventory_policy())
         summary = context["inventory_summary"]
@@ -575,17 +667,35 @@ class InventoryManagerPlugin(
         ]
 
     def add_report_context(
-        self, report_instance, model_instance, request, context
+        self, report_instance, model_instance, requester, context
     ) -> None:
-        """Inject replenishment rows and summary totals at report render time."""
+        """Inject this plugin's data while InvenTree renders one of its reports.
+
+        ``requester`` is the request before InvenTree 1.4.0 and the user since then.
+        """
 
         del model_instance
 
         if is_replenishment_report_template(report_instance):
             context.update(build_report_context(policy=self.get_inventory_policy()))
         elif is_stock_entry_report_template(report_instance):
-            start = getattr(request, "inventory_manager_period_start", None)
-            end = getattr(request, "inventory_manager_period_end", None)
-            if start is None or end is None:
-                start, end = previous_month_window()
-            context.update(build_stock_entry_context(start, end))
+            prepared = take_prepared_context(STOCK_ENTRY)
+            if prepared is None:
+                # Printed from InvenTree's own print menu: last month, and prices
+                # only for someone who is known to have access to them.
+                user = getattr(requester, "user", requester)
+                prepared = build_stock_entry_context(
+                    *previous_month_window(),
+                    include_pricing=(
+                        user is not None and user_can_view_stock_entry_pricing(user)
+                    ),
+                )
+            context.update(prepared)
+        elif is_stock_removal_report_template(report_instance):
+            prepared = take_prepared_context(STOCK_REMOVAL)
+            if prepared is None:
+                from django.utils import timezone
+
+                today = timezone.localdate()
+                prepared = build_stock_removal_context(today, today)
+            context.update(prepared)

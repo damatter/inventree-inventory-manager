@@ -1,0 +1,87 @@
+{% extends "report/inventree_report_base.html" %}
+
+{% load i18n %}
+{% load report %}
+{% load inventree_extras %}
+
+{% block style %}
+.stock-removal-report, .stock-removal-report * { box-sizing: border-box; }
+.stock-removal-report { width: 100%; margin: 0 auto; color: #263746; }
+.report-heading { width: 100%; margin: 0 auto 18px; text-align: center !important; }
+.report-title { width: 100%; margin: 0 0 5px; font-size: 29px; text-align: center !important; }
+.period { width: 100%; margin: 0; color: #5f6b73; font-size: 14px; text-align: center !important; }
+.summary { width: 72%; margin: 0 auto 18px; border-collapse: collapse; }
+.summary td { padding: 10px; border: 1px solid #cbd2d8; font-size: 12px; }
+.summary .value { font-size: 18px; font-weight: bold; text-align: right; }
+.removals { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.removals thead { display: table-header-group; }
+.removals tr { page-break-inside: avoid; }
+.removals th { padding: 7px 5px; border: 1px solid #263746; background: #344b5e; color: white; font-size: 11px; text-align: left; }
+.removals td { padding: 6px 5px; border: 1px solid #cbd2d8; font-size: 10px; overflow-wrap: anywhere; vertical-align: top; }
+.date { width: 14%; }
+.part { width: 21%; font-weight: bold; }
+.qty { width: 8%; text-align: right; }
+.user { width: 13%; }
+.item { width: 15%; }
+.location { width: 13%; }
+.notes { width: 16%; }
+.muted { color: #687681; font-weight: normal; }
+.notice { margin-top: 12px; padding: 10px; background: #f6f1df; color: #655419; font-size: 11px; }
+.empty { padding: 24px; border: 2px solid #79a981; background: #edf7ef; text-align: center; }
+
+{% block top_center %}content: "Stock Removed Report";{% endblock top_center %}
+{% block bottom_left %}content: "{{ stock_removal_period_start }} to {{ stock_removal_period_end }}";{% endblock bottom_left %}
+{% block bottom_center %}content: "INTERNAL - DiCor Engineering";{% endblock bottom_center %}
+{% endblock style %}
+
+{% block pre_page_content %}{% endblock pre_page_content %}
+{% block page_content %}
+<div class="stock-removal-report">
+    <div class="report-heading" style="width:100%; text-align:center !important;">
+        <h1 class="report-title" style="width:100%; text-align:center !important;">Stock Removed</h1>
+        <p class="period" style="width:100%; text-align:center !important;">{{ stock_removal_period_start }} through {{ stock_removal_period_end }}</p>
+    </div>
+
+    <table class="summary">
+        <tr><td>Manual removal transactions</td><td class="value">{{ stock_removal_summary.event_count }}</td></tr>
+        <tr><td>Total quantity removed</td><td class="value">{% decimal stock_removal_summary.total_quantity %}</td></tr>
+    </table>
+
+    {% if stock_removal_items %}
+    <table class="removals">
+        <thead><tr>
+            <th class="date">Removed</th><th class="part">Part</th><th class="qty">Quantity</th>
+            <th class="user">Removed by</th><th class="item">Stock item</th>
+            <th class="location">Current location</th><th class="notes">Notes</th>
+        </tr></thead>
+        <tbody>
+        {% for row in stock_removal_items %}
+        <tr>
+            <td class="date">{{ row.removed_at }}</td>
+            <td class="part">{% if row.ipn %}{{ row.ipn }}<br>{% endif %}<span class="muted">{{ row.part_name }}</span></td>
+            <td class="qty">{% decimal row.quantity %}</td>
+            <td class="user">{{ row.user_name|default:"System" }}</td>
+            <td class="item">
+                {% if row.item_id %}ID {{ row.item_id }}
+                    {% if row.serial %}<br>Serial: {{ row.serial }}{% endif %}
+                    {% if row.batch %}<br>Batch: {{ row.batch }}{% endif %}
+                {% else %}<span class="muted">Deleted or depleted item</span>{% endif %}
+            </td>
+            <td class="location">{{ row.location|default:"-" }}</td>
+            <td class="notes">{{ row.notes|default:"-" }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    <div class="notice">
+        This report includes only normal manual stock removals. Sales shipments, build consumption,
+        stock counts, and customer assignments are excluded. Stock-item and location details show
+        their current values; InvenTree retains the part and removal quantity when a depleted stock
+        item is deleted, but does not retain that item's later-unavailable serial, batch, or location.
+    </div>
+    {% else %}
+    <div class="empty">No manual stock removals were recorded in this period.</div>
+    {% endif %}
+</div>
+{% endblock page_content %}
+{% block post_page_content %}{% endblock post_page_content %}

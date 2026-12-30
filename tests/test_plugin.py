@@ -67,8 +67,8 @@ class PluginTests(unittest.TestCase):
         self.assertTrue(issubclass(plugin_class, FakeInvenTreePlugin))
         self.assertEqual(plugin_class.AUTHOR, "Matt Dick")
         self.assertEqual(plugin_class.MIN_VERSION, "1.3.2")
-        self.assertEqual(plugin_class.MAX_VERSION, "1.3.99")
-        self.assertEqual(plugin_class.VERSION, "0.6.1")
+        self.assertEqual(plugin_class.MAX_VERSION, "1.8.99")
+        self.assertEqual(plugin_class.VERSION, "0.9.0")
         from inventory_manager import __version__
 
         self.assertEqual(__version__, plugin_class.VERSION)
@@ -124,25 +124,56 @@ class PluginTests(unittest.TestCase):
         self.assertEqual(str(policy.assumed_minimum), "4")
         self.assertEqual(str(policy.target_multiplier), "1.5")
 
-    def test_stock_entry_report_receives_requested_window(self) -> None:
+    def test_menu_print_uses_last_month_and_checks_pricing_access(self) -> None:
         module = import_plugin_module()
         plugin = module.InventoryManagerPlugin()
         report = SimpleNamespace(name="Monthly Stock Entry Report", description="")
-        request = SimpleNamespace(
-            inventory_manager_period_start="2026-07-01",
-            inventory_manager_period_end="2026-07-31",
+        user = object()
+        cases = (
+            # InvenTree 1.4+ passes the user, 1.3 a request, and its worker nothing.
+            (user, True, True),
+            (user, False, False),
+            (SimpleNamespace(user=user), True, True),
+            (None, True, False),
         )
 
-        with patch.object(
-            module,
-            "build_stock_entry_context",
-            return_value={"event_count": 4},
-        ) as build:
+        for requester, allowed, include_pricing in cases:
             context = {}
-            plugin.add_report_context(report, object(), request, context)
+            with (
+                self.subTest(requester=requester, allowed=allowed),
+                patch.object(
+                    module, "previous_month_window", return_value=("start", "end")
+                ),
+                patch.object(
+                    module, "user_can_view_stock_entry_pricing", return_value=allowed
+                ),
+                patch.object(
+                    module, "build_stock_entry_context", return_value={"events": 4}
+                ) as build,
+            ):
+                plugin.add_report_context(report, object(), requester, context)
+                build.assert_called_once_with(
+                    "start", "end", include_pricing=include_pricing
+                )
+                self.assertEqual(context, {"events": 4})
 
-        build.assert_called_once_with("2026-07-01", "2026-07-31")
-        self.assertEqual(context["event_count"], 4)
+    def test_reports_reuse_the_prepared_context(self) -> None:
+        module = import_plugin_module()
+        plugin = module.InventoryManagerPlugin()
+        for name, builder in (
+            ("Monthly Stock Entry Report", "build_stock_entry_context"),
+            ("Daily Stock Removal Report", "build_stock_removal_context"),
+        ):
+            report = SimpleNamespace(name=name, description="")
+            context = {}
+            with (
+                self.subTest(name=name),
+                patch.object(module, "take_prepared_context", return_value={"rows": 1}),
+                patch.object(module, builder) as build,
+            ):
+                plugin.add_report_context(report, object(), None, context)
+                build.assert_not_called()
+                self.assertEqual(context, {"rows": 1})
 
     def test_control_panel_url_is_root_relative(self) -> None:
         module = import_plugin_module()
@@ -166,7 +197,7 @@ class PluginTests(unittest.TestCase):
         self.assertEqual(action["title"], "Reporting")
         self.assertEqual(
             action["source"],
-            "/plugin/inventory-manager/reporting.js:openReporting?v=0.6.1",
+            "/plugin/inventory-manager/reporting.js:openReporting?v=0.9.0",
         )
         self.assertEqual(dashboard["title"], "Reporting")
         self.assertEqual(
@@ -183,7 +214,7 @@ class PluginTests(unittest.TestCase):
         )
         self.assertEqual(
             dashboard["source"],
-            "/plugin/inventory-manager/reporting.js:renderReportingShortcut?v=0.6.1",
+            "/plugin/inventory-manager/reporting.js:renderReportingShortcut?v=0.9.0",
         )
 
     def test_mobile_dashboard_returns_versioned_summary(self) -> None:
@@ -219,8 +250,11 @@ class PluginTests(unittest.TestCase):
         with (
             patch.dict(sys.modules, {"rest_framework.response": response_module}),
             patch.object(module, "build_report_context", return_value=report_context),
+            patch("inventory_manager.views._require_part_access") as check_access,
         ):
-            response = plugin.mobile_dashboard_view(object())
+            response = plugin.mobile_dashboard_view(SimpleNamespace(user="worker"))
+
+        check_access.assert_called_once_with("worker")
 
         self.assertEqual(response.data["schema_version"], 1)
         self.assertEqual(response.data["sections"][1]["items"][0]["action"]["pk"], 42)
@@ -240,14 +274,13 @@ class PluginTests(unittest.TestCase):
         task = plugin.get_scheduled_tasks()["replenishment_report"]
 
         self.assertEqual(task["func"], "run_scheduled_report")
-        self.assertEqual(task["schedule"], "I")
-        self.assertEqual(task["minutes"], 7 * 24 * 60)
+        self.assertEqual(task["schedule"], "D")
         self.assertEqual(task["repeats"], -1)
 
         values["EMAIL_RECIPIENT"] = ""
         self.assertEqual(plugin.get_scheduled_tasks(), {})
 
-    def test_stock_entry_report_uses_interval_schedule(self) -> None:
+    def test_long_intervals_do_not_reach_the_schedule_table(self) -> None:
         module = import_plugin_module()
         plugin = module.InventoryManagerPlugin()
         values = {
@@ -260,8 +293,9 @@ class PluginTests(unittest.TestCase):
 
         task = plugin.get_scheduled_tasks()["monthly_stock_entry_report"]
         self.assertEqual(task["func"], "run_scheduled_stock_entry_report")
-        self.assertEqual(task["schedule"], "I")
-        self.assertEqual(task["minutes"], 30 * 24 * 60)
+        # 23 days or more in minutes overflows InvenTree's schedule table.
+        self.assertEqual(task["schedule"], "D")
+        self.assertNotIn("minutes", task)
 
     def test_stock_entry_delivery_can_use_an_independent_recipient(self) -> None:
         module = import_plugin_module()
@@ -318,10 +352,37 @@ class PluginTests(unittest.TestCase):
             "EMAIL_RECIPIENT": "dad@example.com",
         }.get(key, kwargs.get("backup_value"))
 
-        with patch.object(plugin, "send_configured_report_email") as deliver:
+        with (
+            patch.object(plugin, "send_configured_report_email") as deliver,
+            patch.object(plugin, "report_is_due", side_effect=[False, True]),
+            patch.object(plugin, "_schedule_following_report") as advance,
+        ):
+            plugin.run_scheduled_report()
+            deliver.assert_not_called()
             plugin.run_scheduled_report()
 
         deliver.assert_called_once_with()
+        advance.assert_called_once_with("replenishment_report")
+
+    def test_failed_delivery_stays_due(self) -> None:
+        module = import_plugin_module()
+        plugin = module.InventoryManagerPlugin()
+        plugin.get_setting = lambda key, **kwargs: {
+            "AUTOMATION_ENABLED": True,
+            "EMAIL_RECIPIENT": "dad@example.com",
+        }.get(key, kwargs.get("backup_value"))
+
+        with (
+            patch.object(
+                plugin, "send_configured_report_email", side_effect=RuntimeError
+            ),
+            patch.object(plugin, "report_is_due", return_value=True),
+            patch.object(plugin, "_schedule_following_report") as advance,
+            self.assertRaises(RuntimeError),
+        ):
+            plugin.run_scheduled_report()
+
+        advance.assert_not_called()
 
     def test_scheduled_run_stops_when_automation_is_disabled(self) -> None:
         module = import_plugin_module()
