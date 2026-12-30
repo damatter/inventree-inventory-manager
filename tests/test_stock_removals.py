@@ -48,6 +48,7 @@ class StockRemovalTests(unittest.TestCase):
     def test_query_filters_only_manual_removals_and_keeps_deleted_items(self) -> None:
         event = SimpleNamespace(
             pk=9,
+            tracking_type=STOCK_REMOVE,
             date=datetime(2026, 9, 24, 13, 5),
             deltas={"removed": 4, "quantity": 0},
             part=SimpleNamespace(pk=7, IPN="P-007", full_name="Widget"),
@@ -92,7 +93,7 @@ class StockRemovalTests(unittest.TestCase):
             )
 
         call = manager.filter.call_args.kwargs
-        self.assertEqual(call["tracking_type"], STOCK_REMOVE)
+        self.assertEqual(call["tracking_type__in"], (STOCK_REMOVE,))
         self.assertEqual(call["date__gte"], datetime(2026, 9, 24, 0, 0))
         self.assertEqual(call["date__lt"], datetime(2026, 9, 25, 0, 0))
         queryset.select_related.assert_called_once_with(

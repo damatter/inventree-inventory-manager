@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -27,6 +27,11 @@ SOURCE_LABELS = {
     BUILD_OUTPUT_COMPLETED: "Build output completed",
     RECEIVED_AGAINST_PURCHASE_ORDER: "Purchase order received",
 }
+
+PRICING_WITHHELD = (
+    "Prices are left out. Create this report from the Reporting page with an account "
+    "that has Part Pricing access."
+)
 
 
 def previous_month_window(today: date | None = None) -> tuple[date, date]:
@@ -222,73 +227,54 @@ def _pricing_field(value: object, name: str, default: Any = None) -> Any:
     return getattr(value, name, default)
 
 
-def stock_entries_from_inventree(start: date, end: date) -> list[StockEntry]:
+def stock_entries_from_inventree(
+    start: date, end: date, include_pricing: bool = True
+) -> list[StockEntry]:
     """Load inbound stock history for an inclusive local-date window."""
 
-    from django.utils import timezone
-    from stock.models import StockItemTracking
-
     from .reports import compact_stock_location
+    from .stock_history import stock_events
 
-    start_at = timezone.make_aware(datetime.combine(start, time.min))
-    end_at = timezone.make_aware(datetime.combine(end + timedelta(days=1), time.min))
-    queryset = (
-        StockItemTracking.objects.filter(
-            tracking_type__in=INBOUND_TRACKING_TYPES,
-            date__gte=start_at,
-            date__lt=end_at,
-        )
-        .select_related("part", "item", "item__location", "user")
-        .order_by("date", "pk")
-    )
-
-    inbound_events = []
-    for event in queryset.iterator():
-        quantity = tracking_quantity(event.tracking_type, event.deltas)
-        if quantity <= 0:
-            continue
-
-        inbound_events.append((event, quantity))
+    inbound_events = [
+        (event, quantity)
+        for event in stock_events(INBOUND_TRACKING_TYPES, start, end)
+        if (quantity := tracking_quantity(event.tracking_type, event.deltas)) > 0
+    ]
 
     part_ids = [
         int(event.part.pk)
         for event, _quantity in inbound_events
         if event.part is not None and getattr(event.part, "pk", None) is not None
     ]
-    pricing_values = load_customer_pricing_values(part_ids)
+    pricing_values = (
+        load_customer_pricing_values(part_ids)
+        if include_pricing
+        else _blank_pricing_values(part_ids, PRICING_WITHHELD)
+    )
 
     entries = []
     for event, quantity in inbound_events:
-        item = event.item
         part = event.part
         part_id = getattr(part, "pk", None)
         pricing = pricing_values.get(int(part_id), {}) if part_id is not None else {}
         unit_value = _decimal_or_none(pricing.get("unit_material_cost"))
-        lowest_sale_price = _decimal_or_none(pricing.get("lowest_sale_price"))
-        highest_sale_price = _decimal_or_none(pricing.get("highest_sale_price"))
-        currency = str(pricing.get("currency", "") or "")
-        total_value = unit_value * quantity if unit_value is not None else None
-        part_name = str(getattr(part, "full_name", "") or part or "Deleted part")
-        user_name = ""
-        if event.user:
-            user_name = event.user.get_full_name().strip() or event.user.get_username()
 
         entries.append(
             StockEntry(
                 event_id=event.pk,
                 entered_at=event.date,
                 part_id=part_id,
-                part_name=part_name,
+                part_name=str(getattr(part, "full_name", "") or part or "Deleted part"),
                 source=SOURCE_LABELS.get(event.tracking_type, "Stock entered"),
                 quantity=quantity,
                 unit_value=unit_value,
-                currency=currency,
-                total_value=total_value,
-                user_name=user_name,
-                location=compact_stock_location(getattr(item, "location", None)),
-                notes=str(event.notes or ""),
-                lowest_sale_price=lowest_sale_price,
-                highest_sale_price=highest_sale_price,
+                currency=str(pricing.get("currency", "") or ""),
+                total_value=unit_value * quantity if unit_value is not None else None,
+                user_name=event.user_name,
+                location=compact_stock_location(getattr(event.item, "location", None)),
+                notes=event.notes,
+                lowest_sale_price=_decimal_or_none(pricing.get("lowest_sale_price")),
+                highest_sale_price=_decimal_or_none(pricing.get("highest_sale_price")),
                 pricing_error=str(pricing.get("error", "") or ""),
             )
         )
@@ -300,10 +286,15 @@ def build_stock_entry_context(
     start: date,
     end: date,
     entries: Iterable[StockEntry] | None = None,
+    include_pricing: bool = True,
 ) -> dict[str, object]:
     """Build the context used by scheduled and manual stock-entry exports."""
 
-    rows = list(stock_entries_from_inventree(start, end) if entries is None else entries)
+    rows = list(
+        stock_entries_from_inventree(start, end, include_pricing=include_pricing)
+        if entries is None
+        else entries
+    )
     pricing_errors = tuple(
         dict.fromkeys(row.pricing_error for row in rows if row.pricing_error)
     )

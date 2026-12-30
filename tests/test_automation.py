@@ -216,80 +216,94 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(output.plugin, "inventory-manager")
         output.save.assert_called_once_with(update_fields=["plugin"])
 
-    def test_stock_entry_report_reuses_one_pricing_context(self) -> None:
+    def _generate(self, function, template_finder, kind, prepared, request=None):
+        """Print through a template that calls the plugin back like InvenTree does."""
+
         output = SimpleNamespace(plugin=None, save=Mock())
         anchor = SimpleNamespace(pk=6)
-        template = SimpleNamespace(print=Mock(return_value=output))
-        request = SimpleNamespace(user=None)
-        prepared = {"stock_entry_items": [{"part_id": 7}]}
+        seen = []
 
+        def render(items, request=None, user=None):
+            del items, request, user
+            seen.append(automation.take_prepared_context(kind))
+            return output
+
+        template = SimpleNamespace(print=Mock(side_effect=render))
+        background = SimpleNamespace(user=None)
         with (
-            patch.object(automation, "find_stock_entry_template", return_value=template),
+            patch.object(automation, template_finder, return_value=template),
             patch.object(automation, "report_anchor", return_value=anchor),
+            patch.object(automation, "_check_report_permission"),
+            patch.object(
+                automation, "_background_report_request", return_value=background
+            ),
         ):
-            result = automation.generate_stock_entry_report(
-                "2026-08-01",
-                "2026-08-21",
-                request=request,
-                context=prepared,
+            result = function(
+                "2026-08-01", "2026-08-21", request=request, context=prepared
             )
 
         self.assertIs(result, output)
-        self.assertIs(request.inventory_manager_stock_entry_context, prepared)
-        self.assertIs(output.inventory_manager_stock_entry_context, prepared)
-        template.print.assert_called_once_with([anchor], request=request)
+        self.assertEqual(seen, [prepared])
+        self.assertIsNone(automation.take_prepared_context(kind))
+        return template.print.call_args, background
 
-    def test_stock_entry_report_without_request_uses_django_request(self) -> None:
-        output = SimpleNamespace(plugin=None, save=Mock())
-        anchor = SimpleNamespace(pk=6)
-        template = SimpleNamespace(print=Mock(return_value=output))
-        request = SimpleNamespace(user=None, build_absolute_uri=Mock())
-        prepared = {"stock_entry_items": []}
+    def test_stock_entry_report_hands_its_data_to_the_running_print(self) -> None:
+        user = SimpleNamespace(is_authenticated=True)
+        request = SimpleNamespace(user=user)
+        call, _background = self._generate(
+            automation.generate_stock_entry_report,
+            "find_stock_entry_template",
+            automation.STOCK_ENTRY,
+            {"stock_entry_items": [{"part_id": 7}]},
+            request,
+        )
+        # Both spellings: "request" for InvenTree 1.3, "user" for 1.4 and newer.
+        self.assertIs(call.kwargs["request"], request)
+        self.assertIs(call.kwargs["user"], user)
 
+    def test_scheduled_stock_entry_report_prints_without_a_user(self) -> None:
+        call, background = self._generate(
+            automation.generate_stock_entry_report,
+            "find_stock_entry_template",
+            automation.STOCK_ENTRY,
+            {"stock_entry_items": []},
+        )
+        self.assertIs(call.kwargs["request"], background)
+        self.assertIsNone(call.kwargs["user"])
+
+    def test_stock_removal_report_hands_its_data_to_the_running_print(self) -> None:
+        self._generate(
+            automation.generate_stock_removal_report,
+            "find_stock_removal_template",
+            automation.STOCK_REMOVAL,
+            {"stock_removal_items": [{"event_id": 9}]},
+        )
+
+    def test_report_printed_without_its_data_is_refused(self) -> None:
+        template = SimpleNamespace(print=Mock(return_value=SimpleNamespace()))
         with (
             patch.object(
                 automation, "find_stock_entry_template", return_value=template
             ),
-            patch.object(automation, "report_anchor", return_value=anchor),
-            patch.object(
-                automation, "_background_report_request", return_value=request
-            ) as request_factory,
+            patch.object(automation, "report_anchor"),
+            patch.object(automation, "_background_report_request"),
+            self.assertRaisesRegex(automation.ReportSetupError, "without its data"),
         ):
-            result = automation.generate_stock_entry_report(
-                "2026-08-01",
-                "2026-08-21",
-                context=prepared,
+            automation.generate_stock_entry_report(
+                "2026-08-01", "2026-08-21", context={}
             )
 
-        self.assertIs(result, output)
-        request_factory.assert_called_once_with()
-        self.assertIs(request.inventory_manager_stock_entry_context, prepared)
-        template.print.assert_called_once_with([anchor], request=request)
-
-    def test_stock_removal_report_reuses_prepared_context(self) -> None:
-        output = SimpleNamespace(plugin=None, save=Mock())
-        anchor = SimpleNamespace(pk=6)
-        template = SimpleNamespace(print=Mock(return_value=output))
-        request = SimpleNamespace(user=None)
-        prepared = {"stock_removal_items": [{"event_id": 9}]}
-
-        with (
-            patch.object(
-                automation, "find_stock_removal_template", return_value=template
-            ),
-            patch.object(automation, "report_anchor", return_value=anchor),
-        ):
-            result = automation.generate_stock_removal_report(
-                "2026-09-24",
-                "2026-09-24",
-                request=request,
-                context=prepared,
+    def test_prepared_data_is_only_given_to_its_own_report(self) -> None:
+        prepared = {"kind": automation.STOCK_ENTRY, "context": {}, "used": False}
+        token = automation._prepared_report.set(prepared)
+        try:
+            self.assertIsNone(
+                automation.take_prepared_context(automation.STOCK_REMOVAL)
             )
+            self.assertFalse(prepared["used"])
+        finally:
+            automation._prepared_report.reset(token)
 
-        self.assertIs(result, output)
-        self.assertIs(request.inventory_manager_stock_removal_context, prepared)
-        self.assertIs(output.inventory_manager_stock_removal_context, prepared)
-        template.print.assert_called_once_with([anchor], request=request)
 
 if __name__ == "__main__":
     unittest.main()

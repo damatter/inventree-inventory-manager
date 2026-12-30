@@ -303,6 +303,17 @@ def _require_stock_entry_access(user: object) -> None:
     )
 
 
+def _require_part_access(user: object) -> None:
+    """Apply the permission that InvenTree itself needs for these PDF reports."""
+
+    from django.core.exceptions import PermissionDenied
+    from part.models import Part
+    from users.permissions import check_user_permission
+
+    if not check_user_permission(user, Part, "view"):
+        raise PermissionDenied("You do not have permission to view parts.")
+
+
 def reporting_script(request):
     """Serve the small Reporting UI module directly from the plugin package."""
 
@@ -422,6 +433,7 @@ def control_panel(request, plugin):
                     return redirect(payload["status_url"])
 
             elif action == "generate-report-csv":
+                _require_part_access(request.user)
                 context = build_report_context(policy=plugin.get_inventory_policy())
                 return _csv_response(
                     replenishment_csv(context),
@@ -535,6 +547,7 @@ def control_panel(request, plugin):
                         return redirect(payload["status_url"])
 
             elif action == "generate-stock-removal-csv":
+                _require_part_access(request.user)
                 start, end, error = _stock_removal_window(request.POST)
                 if error:
                     messages.error(request, error)

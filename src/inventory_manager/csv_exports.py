@@ -13,6 +13,9 @@ def _text(value: object) -> str:
         return ""
     if hasattr(value, "isoformat"):
         return str(value.isoformat())
+    if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")):
+        # Excel would run a typed note such as "=1+1" as a formula.
+        return f"'{value}"
     return str(value)
 
 

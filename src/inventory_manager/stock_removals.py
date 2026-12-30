@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
 # Stable InvenTree StockHistoryCode.STOCK_REMOVE identifier.
@@ -56,47 +56,27 @@ def summarize_stock_removals(removals: Iterable[StockRemoval]) -> dict[str, obje
 def stock_removals_from_inventree(start: date, end: date) -> list[StockRemoval]:
     """Load manual stock removals for an inclusive local-date window."""
 
-    from django.utils import timezone
-    from stock.models import StockItemTracking
-
     from .reports import compact_stock_location
-
-    start_at = timezone.make_aware(datetime.combine(start, time.min))
-    end_at = timezone.make_aware(datetime.combine(end + timedelta(days=1), time.min))
-    queryset = (
-        StockItemTracking.objects.filter(
-            tracking_type=STOCK_REMOVE,
-            date__gte=start_at,
-            date__lt=end_at,
-        )
-        .select_related("part", "item", "item__location", "user")
-        .order_by("date", "pk")
-    )
+    from .stock_history import stock_events
 
     rows = []
-    for event in queryset.iterator():
+    for event in stock_events((STOCK_REMOVE,), start, end):
         quantity = removal_quantity(event.deltas)
         if quantity <= 0:
             continue
 
         part = event.part
         item = event.item
-        user_name = ""
-        if event.user:
-            user_name = event.user.get_full_name().strip() or event.user.get_username()
-
         rows.append(
             StockRemoval(
                 event_id=event.pk,
                 removed_at=event.date,
                 part_id=getattr(part, "pk", None),
                 ipn=str(getattr(part, "IPN", "") or ""),
-                part_name=str(
-                    getattr(part, "full_name", "") or part or "Deleted part"
-                ),
+                part_name=str(getattr(part, "full_name", "") or part or "Deleted part"),
                 quantity=quantity,
-                user_name=user_name,
-                notes=str(event.notes or ""),
+                user_name=event.user_name,
+                notes=event.notes,
                 item_id=getattr(item, "pk", None),
                 serial=str(getattr(item, "serial", "") or ""),
                 batch=str(getattr(item, "batch", "") or ""),

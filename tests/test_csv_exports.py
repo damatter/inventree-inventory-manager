@@ -16,6 +16,13 @@ def rows(content: bytes):
 
 
 class CsvExportTests(unittest.TestCase):
+    def test_typed_text_never_becomes_a_spreadsheet_formula(self) -> None:
+        content = stock_removal_csv(
+            {"stock_removal_items": [{"notes": "=1+1", "quantity": Decimal("-2")}]}
+        )
+        self.assertIn("'=1+1", rows(content)[1])
+        self.assertIn("-2", rows(content)[1])
+
     def test_replenishment_csv_has_actionable_stock_fields(self) -> None:
         content = replenishment_csv(
             {

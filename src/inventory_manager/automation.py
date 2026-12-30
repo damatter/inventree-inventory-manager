@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -15,6 +16,26 @@ from .reports import (
 )
 
 PLUGIN_SLUG = "inventory-manager"
+STOCK_ENTRY = "stock-entry"
+STOCK_REMOVAL = "stock-removal"
+
+
+# The report data prepared for the print that is running right now. InvenTree calls
+# the plugin back while it renders, and since 1.4.0 it no longer passes the request
+# along, so the data can't travel on the request.
+_prepared_report: ContextVar[dict[str, Any] | None] = ContextVar(
+    "inventory_manager_prepared_report", default=None
+)
+
+
+def take_prepared_context(kind: str) -> dict[str, Any] | None:
+    """Return the data prepared for the running print, if it is of this kind."""
+
+    prepared = _prepared_report.get()
+    if prepared is None or prepared["kind"] != kind:
+        return None
+    prepared["used"] = True
+    return prepared["context"]
 
 
 class ReportSetupError(RuntimeError):
@@ -182,47 +203,54 @@ def generate_replenishment_report():
     return _tag_output(output)
 
 
+def _print_prepared_report(template, kind: str, context: dict[str, Any], request):
+    """Print one inventory-wide report from data that was prepared beforehand."""
+
+    user = getattr(request, "user", None)
+    _check_report_permission(user, template)
+    anchor = report_anchor(template)
+
+    prepared = {"kind": kind, "context": context, "used": False}
+    token = _prepared_report.set(prepared)
+    try:
+        # InvenTree before 1.4.0 reads "request", newer versions read "user", and
+        # both ignore the other one.
+        output = template.print(
+            [anchor],
+            request=request or _background_report_request(),
+            user=user if getattr(user, "is_authenticated", False) else None,
+        )
+    finally:
+        _prepared_report.reset(token)
+
+    if output is None:
+        raise ReportSetupError(f"The {kind} report did not produce an output.")
+    if not prepared["used"]:
+        # InvenTree logs plugin errors and carries on, which would leave a PDF that
+        # wrongly says nothing happened in this period.
+        raise ReportSetupError(
+            f"InvenTree printed the {kind} report without its data, so it was discarded."
+        )
+    return _tag_output(output)
+
+
 def generate_stock_entry_report(start, end, request=None, context=None):
     """Synchronously generate a stock-entry PDF for an explicit date window."""
 
     template = find_stock_entry_template()
-    anchor = report_anchor(template)
-    _check_report_permission(getattr(request, "user", None), template)
-
-    report_request = request or _background_report_request()
-    report_request.inventory_manager_period_start = start
-    report_request.inventory_manager_period_end = end
     if context is None:
         from .stock_entries import build_stock_entry_context
 
         context = build_stock_entry_context(start, end)
-    report_request.inventory_manager_stock_entry_context = context
-
-    output = template.print([anchor], request=report_request)
-    if output is None:
-        raise ReportSetupError("The stock-entry report did not produce an output.")
-    output.inventory_manager_stock_entry_context = context
-    return _tag_output(output)
+    return _print_prepared_report(template, STOCK_ENTRY, context, request)
 
 
 def generate_stock_removal_report(start, end, request=None, context=None):
     """Synchronously generate a manual-removal PDF for a date window."""
 
     template = find_stock_removal_template()
-    anchor = report_anchor(template)
-    _check_report_permission(getattr(request, "user", None), template)
-
-    report_request = request or _background_report_request()
-    report_request.inventory_manager_removal_period_start = start
-    report_request.inventory_manager_removal_period_end = end
     if context is None:
         from .stock_removals import build_stock_removal_context
 
         context = build_stock_removal_context(start, end)
-    report_request.inventory_manager_stock_removal_context = context
-
-    output = template.print([anchor], request=report_request)
-    if output is None:
-        raise ReportSetupError("The stock-removal report did not produce an output.")
-    output.inventory_manager_stock_removal_context = context
-    return _tag_output(output)
+    return _print_prepared_report(template, STOCK_REMOVAL, context, request)
