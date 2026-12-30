@@ -35,13 +35,13 @@ against a parent template's variants is not counted twice.
 Use this pinned source URL in the plugin installer:
 
 ```text
-git+https://github.com/damatter/inventree-inventory-manager.git@0.8.0
+git+https://github.com/damatter/inventree-inventory-manager.git@0.9.0
 ```
 
 The equivalent `plugins.txt` entry is:
 
 ```text
-inventree-inventory-manager @ git+https://github.com/damatter/inventree-inventory-manager.git@0.8.0
+inventree-inventory-manager @ git+https://github.com/damatter/inventree-inventory-manager.git@0.9.0
 ```
 
 Leave the separate version field blank because the Git tag pins the release.
@@ -49,14 +49,14 @@ For either a fresh installation or an upgrade from an earlier version:
 
 1. Back up the InvenTree database and media using the deployment's normal
    backup procedure.
-2. Replace the existing Inventory Manager package line with the pinned `0.8.0`
+2. Replace the existing Inventory Manager package line with the pinned `0.9.0`
    line above, or enter that source URL in the plugin installer.
 3. Run the normal `invoke update` workflow so the package and plugin migrations
    are applied.
 4. Restart both the InvenTree server and worker containers.
-5. In Admin Center > Plugins, confirm that **Inventory Manager 0.8.0** is enabled.
+5. In Admin Center > Plugins, confirm that **Inventory Manager 0.9.0** is enabled.
 
-No force recreation is required. The `0.8.0` tag must exist in the GitHub
+No force recreation is required. The `0.9.0` tag must exist in the GitHub
 repository before the pinned remote URL can be installed. For local testing
 before publication, build the wheel with `python -m build` and install that
 wheel into the same Python environment as InvenTree, then run steps 3–5.
@@ -77,9 +77,10 @@ python -m pip install --editable .
 ```
 
 The package exposes `InventoryManagerPlugin` through the required
-`inventree_plugins` entry-point group. Version 0.8.0 targets InvenTree 1.3.x;
-the stock-history contract should be reviewed before enabling it on a future
-InvenTree 1.4 release.
+`inventree_plugins` entry-point group. Version 0.9.0 runs on InvenTree
+1.3.2 through 1.8.x and was checked on 1.3.5 and 1.8.0. Stock history moved to
+InvenTree's audit log in 1.7.0; `stock_history.py` reads whichever one the
+installed version has.
 
 ## InvenTree report setup
 
@@ -107,7 +108,7 @@ Create a second report template targeting the **Part** model for stock inflows:
 The stock-entry report uses InvenTree's dated stock-history records for manual
 stock-item creation, manual additions, purchase-order receipts, and completed
 build output. It deliberately excludes returns and stock counts. Install **Part
-Pricing 0.6.1 or newer** before Inventory Manager 0.8.0. Material value is the
+Pricing 0.7.0 or newer** before Inventory Manager 0.9.0. Material value is the
 active material cost per unit multiplied by the quantity entered; lowest and
 highest sale prices come from the actual active customer price breaks. The
 companion plugin converts all figures to InvenTree's default currency. Missing
@@ -121,12 +122,12 @@ Create a third report template targeting the **Part** model for stock removals:
    `src/inventory_manager/templates/inventory_manager/stock_removal_report.html`.
 3. Leave **Merge** disabled and ensure the template is enabled.
 
-When upgrading, edit or replace an existing template with the packaged `0.8.0`
+When upgrading, edit or replace an existing template with the packaged `0.9.0`
 file so its columns and context names match the plugin. InvenTree stores report
 templates separately from the Python package, so upgrading the plugin does not
 overwrite a template that you have customized.
 
-The removal report reads InvenTree's immutable `StockItemTracking` history and
+The removal report reads InvenTree's own stock history and
 includes only **Stock manually removed** events. A removal performed from a Part
 page still adjusts one or more stock items, so it appears in this report. Sales
 shipments, build consumption, stock counts, and customer assignments are not
@@ -182,6 +183,21 @@ generation remains unchanged.
 Version 0.8.0 adds the **Stock removed** PDF / CSV workflow without changing the
 existing PDF generation paths. It defaults both date fields to the current
 InvenTree-local date and filters exclusively on manual stock-removal history.
+
+Version 0.9.0:
+
+- runs on InvenTree 1.8 as well as 1.3;
+- emailed stock-entry PDFs contain their dates and rows again. In 0.8.0 the
+  attached PDF was empty although the CSV next to it was complete;
+- accepts report intervals over 22 days. Longer ones no longer stop the plugin
+  from loading. The worker checks once a day whether a report is due;
+- keeps a missed period: only a delivered or acknowledged report moves the next
+  one forward, and saving unrelated settings no longer postpones it;
+- checks Part view permission on the CSV downloads and the mobile dashboard;
+- writes numbers in the CSV files without trailing zeros, and never lets a typed
+  note run as a spreadsheet formula.
+
+There is no new migration. Existing report templates keep working.
 
 ## Generate a daily stock-removal report
 

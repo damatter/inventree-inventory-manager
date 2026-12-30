@@ -43,7 +43,7 @@
     <table class="summary">
         <tr><td>Inbound stock events</td><td class="value">{{ stock_entry_summary.event_count }}</td></tr>
         {% for total in stock_entry_summary.valuation_totals %}
-        <tr><td>Material value entered ({{ total.currency }})</td><td class="value">{% decimal total.total %} {{ total.currency }}</td></tr>
+        <tr><td>Material value entered ({{ total.currency }})</td><td class="value">{{ total.total|floatformat:"2g" }} {{ total.currency }}</td></tr>
         {% endfor %}
         <tr><td>Entries without material cost</td><td class="value">{{ stock_entry_summary.unvalued_count }}</td></tr>
     </table>
@@ -61,7 +61,7 @@
             <td class="date">{{ row.entered_at }}</td>
             <td class="part">{{ row.part_name }}</td>
             <td class="qty">{% decimal row.quantity %}</td>
-            <td class="material">{% if row.total_value != None %}{% decimal row.total_value %} {{ row.currency }}{% else %}-{% endif %}</td>
+            <td class="material">{% if row.total_value != None %}{{ row.total_value|floatformat:"2g" }} {{ row.currency }}{% else %}-{% endif %}</td>
             <td class="sale">{% if row.lowest_sale_price != None %}{% decimal row.lowest_sale_price %} {{ row.currency }}{% else %}-{% endif %}</td>
             <td class="sale">{% if row.highest_sale_price != None %}{% decimal row.highest_sale_price %} {{ row.currency }}{% else %}-{% endif %}</td>
             <td class="location">{{ row.location|default:"-" }}</td>

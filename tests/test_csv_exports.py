@@ -23,6 +23,23 @@ class CsvExportTests(unittest.TestCase):
         self.assertIn("'=1+1", rows(content)[1])
         self.assertIn("-2", rows(content)[1])
 
+    def test_numbers_are_written_the_short_way(self) -> None:
+        row = rows(
+            stock_entry_csv(
+                {
+                    "stock_entry_items": [
+                        {
+                            "quantity": Decimal("7.00000"),
+                            "unit_value": Decimal("54.00000000"),
+                            "total_value": Decimal("378"),
+                            "lowest_sale_price": Decimal("0.1250"),
+                        }
+                    ]
+                }
+            )
+        )[1]
+        self.assertEqual(row[4:9], ["7", "54.00", "378.00", "0.125", ""])
+
     def test_replenishment_csv_has_actionable_stock_fields(self) -> None:
         content = replenishment_csv(
             {

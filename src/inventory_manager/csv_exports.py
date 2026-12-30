@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 from collections.abc import Iterable, Mapping
+from decimal import Decimal
 from typing import Any
 
 
@@ -16,7 +17,21 @@ def _text(value: object) -> str:
     if isinstance(value, str) and value.startswith(("=", "+", "-", "@", "\t", "\r")):
         # Excel would run a typed note such as "=1+1" as a formula.
         return f"'{value}"
+    if isinstance(value, Decimal):
+        # 3.00000 is written as 3, whichever way the database hands it over.
+        text = f"{value:f}"
+        return text.rstrip("0").rstrip(".") if "." in text else text
     return str(value)
+
+
+def _money(value: object) -> str:
+    """Write an amount with cents, and with more decimals only if it has them."""
+
+    text = _text(value)
+    if not isinstance(value, Decimal):
+        return text
+    whole, _, fraction = text.partition(".")
+    return f"{whole}.{fraction:0<2}"
 
 
 def _csv_bytes(headers: list[str], rows: Iterable[Iterable[object]]) -> bytes:
@@ -90,10 +105,10 @@ def stock_entry_csv(context: Mapping[str, Any]) -> bytes:
                 row.get("part_id"),
                 row.get("part_name"),
                 row.get("quantity"),
-                row.get("unit_value"),
-                row.get("total_value"),
-                row.get("lowest_sale_price"),
-                row.get("highest_sale_price"),
+                _money(row.get("unit_value")),
+                _money(row.get("total_value")),
+                _money(row.get("lowest_sale_price")),
+                _money(row.get("highest_sale_price")),
                 row.get("currency"),
                 row.get("location"),
                 row.get("notes"),

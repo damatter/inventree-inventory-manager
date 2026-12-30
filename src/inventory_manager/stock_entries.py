@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 # Values are stable InvenTree StockHistoryCode identifiers. Keeping the pure
@@ -219,6 +219,12 @@ def _decimal_or_none(value: object) -> Decimal | None:
         return None
 
 
+def _rounded(value: Decimal | None, step: str = "0.0001") -> Decimal | None:
+    """Round money for display. Exchange rates leave dozens of decimals behind."""
+
+    return None if value is None else value.quantize(Decimal(step), ROUND_HALF_UP)
+
+
 def _pricing_field(value: object, name: str, default: Any = None) -> Any:
     """Read one field from either a public pricing dataclass or dictionary."""
 
@@ -269,12 +275,18 @@ def stock_entries_from_inventree(
                 quantity=quantity,
                 unit_value=unit_value,
                 currency=str(pricing.get("currency", "") or ""),
-                total_value=unit_value * quantity if unit_value is not None else None,
+                total_value=_rounded(unit_value * quantity, "0.01")
+                if unit_value is not None
+                else None,
                 user_name=event.user_name,
                 location=compact_stock_location(getattr(event.item, "location", None)),
                 notes=event.notes,
-                lowest_sale_price=_decimal_or_none(pricing.get("lowest_sale_price")),
-                highest_sale_price=_decimal_or_none(pricing.get("highest_sale_price")),
+                lowest_sale_price=_rounded(
+                    _decimal_or_none(pricing.get("lowest_sale_price"))
+                ),
+                highest_sale_price=_rounded(
+                    _decimal_or_none(pricing.get("highest_sale_price"))
+                ),
                 pricing_error=str(pricing.get("error", "") or ""),
             )
         )
